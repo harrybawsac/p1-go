@@ -178,6 +178,7 @@ The import process:
 - Loads and validates both CSV files
 - Merges power and gas data by timestamp
 - Skips every 15-minute slot (from the row's time up to 15 minutes later) that already has a reading in the database, so an import can safely be re-run
+- Sets `active_power_w` to the average power until the next row, calculated from the meter totals (the per-phase values are peaks)
 - Groups the remaining readings by day
 - Inserts all readings for each day using a single multi-row INSERT statement
 - In dry-run mode, prints the SQL for the first 2 days with missing data only (this still reads from the database)
@@ -201,6 +202,7 @@ psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/002_
 psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/003_drop_columns.sql
 psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/004_backfill_totals.sql
 psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/005_fix_import_timezone.sql
+psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/006_backfill_active_power.sql
 ```
 
 **Migration history:**
@@ -209,6 +211,7 @@ psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/005_
 - `003_drop_columns.sql` — Removes deprecated columns: `unique_id`, `wifi_ssid`, `wifi_strength`, `smr_version`, `meter_model`, `gas_unique_id`
 - `004_backfill_totals.sql` — Fills import/export totals that earlier CSV imports stored as 0
 - `005_fix_import_timezone.sql` — Moves the CSV import of June–October 2025 back 2 hours; it was read as UTC instead of Dutch time. Does nothing if those rows are absent or already moved
+- `006_backfill_active_power.sql` — Fills total active power for imported rows with the average power until the next reading
 
 If your application user only has access to schema `p1`, include `options='-c search_path=p1'` in the DSN or qualify table names in SQL.
 

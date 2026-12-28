@@ -408,3 +408,24 @@ func TestToReadingTotals(t *testing.T) {
 		t.Errorf("expected totals 300.75 and 30.75, got %v and %v", r.TotalPowerImportKwh, r.TotalPowerExportKwh)
 	}
 }
+
+// TestSetAveragePower tests average power from the meter totals, with export as negative
+func TestSetAveragePower(t *testing.T) {
+	base := time.Date(2025, 6, 2, 20, 0, 0, 0, time.UTC)
+	readings := []MergedReading{
+		{Time: base, ImportT1Kwh: 100, ExportT2Kwh: 50},
+		{Time: base.Add(15 * time.Minute), ImportT1Kwh: 100.5, ExportT2Kwh: 50},
+		{Time: base.Add(30 * time.Minute), ImportT1Kwh: 100.5, ExportT2Kwh: 50.25},
+		{Time: base.Add(3 * time.Hour), ImportT1Kwh: 105, ExportT2Kwh: 50.25},
+	}
+	setAveragePower(readings)
+	// Import, export, then a gap that is too long, then the last row
+	for i, want := range []float64{2000, -1000, 0, 0} {
+		if readings[i].AvgPowerW != want {
+			t.Errorf("row %d: expected %v W, got %v W", i, want, readings[i].AvgPowerW)
+		}
+		if got := readings[i].ToReading().ActivePowerW; got != want {
+			t.Errorf("row %d: expected ActivePowerW %v, got %v", i, want, got)
+		}
+	}
+}

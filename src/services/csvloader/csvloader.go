@@ -3,6 +3,7 @@ package csvloader
 import (
 	"encoding/csv"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -70,6 +71,24 @@ type MergedReading struct {
 	L2MaxW      float64
 	L3MaxW      float64
 	TotalGasM3  float64
+	// AvgPowerW is the average net power until the next row (export is negative)
+	AvgPowerW float64
+}
+
+// setAveragePower derives AvgPowerW from the change in the meter totals.
+// The CSV only has per-phase peaks, whose sum overstates the total power.
+// Rows without a next row within two slots keep 0.
+func setAveragePower(readings []MergedReading) {
+	net := func(r MergedReading) float64 {
+		return r.ImportT1Kwh + r.ImportT2Kwh - r.ExportT1Kwh - r.ExportT2Kwh
+	}
+	for i := 0; i+1 < len(readings); i++ {
+		elapsed := readings[i+1].Time.Sub(readings[i].Time)
+		if elapsed > 0 && elapsed <= 2*SlotDuration {
+			kwh := net(readings[i+1]) - net(readings[i])
+			readings[i].AvgPowerW = math.Round(kwh * 1000 / elapsed.Hours())
+		}
+	}
 }
 
 // LoadAndMerge reads both CSV files and merges them in memory
@@ -112,6 +131,7 @@ func (l *CSVLoader) LoadAndMerge() ([]MergedReading, error) {
 		}
 	}
 
+	setAveragePower(merged)
 	return merged, nil
 }
 
@@ -273,6 +293,7 @@ func (m *MergedReading) ToReading() models.Reading {
 		TotalPowerExportT1Kwh: m.ExportT1Kwh,
 		TotalPowerExportT2Kwh: m.ExportT2Kwh,
 		// Max values from CSV are in watts, store them as active power
+		ActivePowerW:   m.AvgPowerW,
 		ActivePowerL1W: m.L1MaxW,
 		ActivePowerL2W: m.L2MaxW,
 		ActivePowerL3W: m.L3MaxW,
