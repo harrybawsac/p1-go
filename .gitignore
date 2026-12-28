@@ -2,3 +2,7 @@
 bin/
 config.json
 .DS_Store
+
+# Real meter exports; only the examples belong in git
+data/*.csv
+!data/*.example.csv

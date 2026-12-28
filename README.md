@@ -79,13 +79,15 @@ Supported fields:
 - `meter_endpoint` (string) — HTTP URL to fetch the meter JSON payload.
 - `db_dsn` (string) — Postgres DSN. Use the lib/pq key=value form to avoid URL-encoding issues for passwords with special characters. You can also add `options='-c search_path=p1'` if the DB user only has access to the `p1` schema.
 - `data_dir` (string) — Directory containing CSV export files for bulk import (default `./data`).
+- `csv_timezone` (string) — IANA timezone of the timestamps in the CSV exports, e.g. `Europe/Amsterdam` (default `UTC`).
 
 Example `config.json`:
 
 ```json
 {
-  "meter_endpoint": "http://192.168.101.20/api/v1/data",,
-  "data_dir": "./data"
+  "meter_endpoint": "http://192.168.101.20/api/v1/data",
+  "data_dir": "./data",
+  "csv_timezone": "Europe/Amsterdam",
   "db_dsn": "host=127.0.0.1 port=5432 user=p1 password='secret' dbname=postgres sslmode=disable options='-c search_path=p1'"
 }
 ```
@@ -175,9 +177,12 @@ Preview SQL statements for the first 2 days without inserting (dry-run):
 The import process:
 - Loads and validates both CSV files
 - Merges power and gas data by timestamp
-- Groups readings by day
+- Skips every 15-minute slot (from the row's time up to 15 minutes later) that already has a reading in the database, so an import can safely be re-run
+- Groups the remaining readings by day
 - Inserts all readings for each day using a single multi-row INSERT statement
-- In dry-run mode, prints the SQL for the first 2 days only
+- In dry-run mode, prints the SQL for the first 2 days with missing data only (this still reads from the database)
+
+Set `csv_timezone` correctly before importing: with the wrong timezone, rows are stored at the wrong time and compared against the wrong slots.
 
 ### Import Performance
 
@@ -194,12 +199,16 @@ Schema and tables are defined in `migrations/`. Apply migrations in order using 
 psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/001_create_tables.sql
 psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/002_drop_external_readings.sql
 psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/003_drop_columns.sql
+psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/004_backfill_totals.sql
+psql "host=127.0.0.1 port=5432 user=postgres dbname=postgres" -f migrations/005_fix_import_timezone.sql
 ```
 
 **Migration history:**
 - `001_create_tables.sql` — Initial schema with `p1.meter_readings` table
 - `002_drop_external_readings.sql` — Removes the `external_readings` table (no longer needed)
 - `003_drop_columns.sql` — Removes deprecated columns: `unique_id`, `wifi_ssid`, `wifi_strength`, `smr_version`, `meter_model`, `gas_unique_id`
+- `004_backfill_totals.sql` — Fills import/export totals that earlier CSV imports stored as 0
+- `005_fix_import_timezone.sql` — Moves the CSV import of June–October 2025 back 2 hours; it was read as UTC instead of Dutch time. Does nothing if those rows are absent or already moved
 
 If your application user only has access to schema `p1`, include `options='-c search_path=p1'` in the DSN or qualify table names in SQL.
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/harrybawsac/p1-go/src/models"
@@ -14,6 +15,48 @@ import (
 // CSVLoader reads and merges power and gas CSV files
 type CSVLoader struct {
 	DataDir string
+	// Location is the timezone of the CSV timestamps; nil means UTC
+	Location *time.Location
+}
+
+// SlotDuration is the interval covered by one row in the 15-minute exports
+const SlotDuration = 15 * time.Minute
+
+const timeLayout = "2006-01-02 15:04"
+
+// timeParser returns a function that parses consecutive CSV timestamps.
+// When clocks go back, the same local hour occurs twice; since rows are
+// chronological, a repeated time is taken to be the second occurrence.
+func (l *CSVLoader) timeParser() func(string) (time.Time, error) {
+	loc := l.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	var prev time.Time
+	return func(value string) (time.Time, error) {
+		t, err := time.ParseInLocation(timeLayout, value, loc)
+		if err != nil {
+			return time.Time{}, err
+		}
+		wall := t.Format(timeLayout)
+		// Go doesn't specify which occurrence it picks, so start from the first
+		if first := t.Add(-time.Hour); first.Format(timeLayout) == wall {
+			t = first
+		}
+		if !prev.IsZero() && !t.After(prev) {
+			if second := t.Add(time.Hour); second.Format(timeLayout) == wall {
+				t = second
+			}
+		}
+		prev = t
+		return t, nil
+	}
+}
+
+// parseNumber parses a CSV number. Home Wizard writes negative values with a
+// leading apostrophe ('-31) so that spreadsheets don't treat them as formulas.
+func parseNumber(value string) (float64, error) {
+	return strconv.ParseFloat(strings.TrimPrefix(value, "'"), 64)
 }
 
 // MergedReading represents a merged row from power and gas CSV files
@@ -111,47 +154,48 @@ func (l *CSVLoader) readPowerCSV(path string) ([]powerRecord, error) {
 	rows = rows[1:]
 	records := make([]powerRecord, 0, len(rows))
 
+	parseTime := l.timeParser()
 	for i, row := range rows {
 		if len(row) != 8 {
 			return nil, fmt.Errorf("power CSV row %d has %d columns, expected 8", i+2, len(row))
 		}
 
-		t, err := time.Parse("2006-01-02 15:04", row[0])
+		t, err := parseTime(row[0])
 		if err != nil {
 			return nil, fmt.Errorf("parse time at row %d: %w", i+2, err)
 		}
 
-		importT1, err := strconv.ParseFloat(row[1], 64)
+		importT1, err := parseNumber(row[1])
 		if err != nil {
 			return nil, fmt.Errorf("parse ImportT1 at row %d: %w", i+2, err)
 		}
 
-		importT2, err := strconv.ParseFloat(row[2], 64)
+		importT2, err := parseNumber(row[2])
 		if err != nil {
 			return nil, fmt.Errorf("parse ImportT2 at row %d: %w", i+2, err)
 		}
 
-		exportT1, err := strconv.ParseFloat(row[3], 64)
+		exportT1, err := parseNumber(row[3])
 		if err != nil {
 			return nil, fmt.Errorf("parse ExportT1 at row %d: %w", i+2, err)
 		}
 
-		exportT2, err := strconv.ParseFloat(row[4], 64)
+		exportT2, err := parseNumber(row[4])
 		if err != nil {
 			return nil, fmt.Errorf("parse ExportT2 at row %d: %w", i+2, err)
 		}
 
-		l1Max, err := strconv.ParseFloat(row[5], 64)
+		l1Max, err := parseNumber(row[5])
 		if err != nil {
 			return nil, fmt.Errorf("parse L1Max at row %d: %w", i+2, err)
 		}
 
-		l2Max, err := strconv.ParseFloat(row[6], 64)
+		l2Max, err := parseNumber(row[6])
 		if err != nil {
 			return nil, fmt.Errorf("parse L2Max at row %d: %w", i+2, err)
 		}
 
-		l3Max, err := strconv.ParseFloat(row[7], 64)
+		l3Max, err := parseNumber(row[7])
 		if err != nil {
 			return nil, fmt.Errorf("parse L3Max at row %d: %w", i+2, err)
 		}
@@ -192,17 +236,18 @@ func (l *CSVLoader) readGasCSV(path string) ([]gasRecord, error) {
 	rows = rows[1:]
 	records := make([]gasRecord, 0, len(rows))
 
+	parseTime := l.timeParser()
 	for i, row := range rows {
 		if len(row) != 2 {
 			return nil, fmt.Errorf("gas CSV row %d has %d columns, expected 2", i+2, len(row))
 		}
 
-		t, err := time.Parse("2006-01-02 15:04", row[0])
+		t, err := parseTime(row[0])
 		if err != nil {
 			return nil, fmt.Errorf("parse time at row %d: %w", i+2, err)
 		}
 
-		totalGas, err := strconv.ParseFloat(row[1], 64)
+		totalGas, err := parseNumber(row[1])
 		if err != nil {
 			return nil, fmt.Errorf("parse TotalGas at row %d: %w", i+2, err)
 		}
@@ -219,7 +264,10 @@ func (l *CSVLoader) readGasCSV(path string) ([]gasRecord, error) {
 // ToReading converts a MergedReading to models.Reading
 func (m *MergedReading) ToReading() models.Reading {
 	return models.Reading{
-		CreatedAt:             m.Time,
+		CreatedAt: m.Time,
+		// The CSV has no totals; the meter reports them as T1 + T2
+		TotalPowerImportKwh:   m.ImportT1Kwh + m.ImportT2Kwh,
+		TotalPowerExportKwh:   m.ExportT1Kwh + m.ExportT2Kwh,
 		TotalPowerImportT1Kwh: m.ImportT1Kwh,
 		TotalPowerImportT2Kwh: m.ImportT2Kwh,
 		TotalPowerExportT1Kwh: m.ExportT1Kwh,

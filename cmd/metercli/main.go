@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"time"
+	_ "time/tzdata" // embed timezones so csv_timezone works on any host
 
 	"github.com/harrybawsac/p1-go/src/app"
 	"github.com/harrybawsac/p1-go/src/buffer"
@@ -106,17 +107,39 @@ func importCSVData(ctx context.Context, cfg config.Config, adapter *db.PostgresA
 		return fmt.Errorf("data_dir not configured")
 	}
 
-	loader := &csvloader.CSVLoader{DataDir: cfg.DataDir}
+	// An empty name loads as UTC
+	loc, err := time.LoadLocation(cfg.CSVTimezone)
+	if err != nil {
+		return fmt.Errorf("csv_timezone: %w", err)
+	}
+	loader := &csvloader.CSVLoader{DataDir: cfg.DataDir, Location: loc}
 
-	log.Printf("Loading CSV files from %s...\n", cfg.DataDir)
+	log.Printf("Loading CSV files from %s (timestamps in %s)...\n", cfg.DataDir, loc)
 	merged, err := loader.LoadAndMerge()
 	if err != nil {
 		return fmt.Errorf("load and merge CSV: %w", err)
 	}
 	log.Printf("Loaded %d records\n", len(merged))
 
+	// Only keep slots that have no reading in the database yet
+	starts := make([]time.Time, len(merged))
+	for i, mr := range merged {
+		starts[i] = mr.Time
+	}
+	covered, err := adapter.CoveredSlots(ctx, starts, csvloader.SlotDuration)
+	if err != nil {
+		return fmt.Errorf("find existing readings: %w", err)
+	}
+	var missing []csvloader.MergedReading
+	for _, mr := range merged {
+		if !covered[mr.Time.Unix()] {
+			missing = append(missing, mr)
+		}
+	}
+	log.Printf("Skipping %d records already covered, %d to import\n", len(merged)-len(missing), len(missing))
+
 	// Group by day
-	dayMap := csvloader.GroupByDay(merged)
+	dayMap := csvloader.GroupByDay(missing)
 
 	// Sort days for consistent processing
 	var days []string
@@ -125,7 +148,7 @@ func importCSVData(ctx context.Context, cfg config.Config, adapter *db.PostgresA
 	}
 	sort.Strings(days)
 
-	log.Printf("Found %d days of data\n", len(days))
+	log.Printf("Found %d days with missing data\n", len(days))
 
 	if dryRun {
 		// Only process first two days for dry-run

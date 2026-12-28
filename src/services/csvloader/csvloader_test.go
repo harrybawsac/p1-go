@@ -355,3 +355,56 @@ func TestMissingFiles(t *testing.T) {
 		t.Fatal("expected error for missing files, got nil")
 	}
 }
+
+// TestTimeParserTimezone tests local times, including the repeated hour when clocks go back
+func TestTimeParserTimezone(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Amsterdam")
+	if err != nil {
+		t.Fatalf("load location: %v", err)
+	}
+	parse := (&CSVLoader{Location: loc}).timeParser()
+
+	for _, tc := range []struct{ local, utc string }{
+		{"2025-06-02 20:30", "2025-06-02 18:30"},
+		{"2025-10-26 01:45", "2025-10-25 23:45"},
+		{"2025-10-26 02:00", "2025-10-26 00:00"},
+		{"2025-10-26 02:45", "2025-10-26 00:45"},
+		{"2025-10-26 02:00", "2025-10-26 01:00"},
+		{"2025-10-26 02:45", "2025-10-26 01:45"},
+		{"2025-10-26 03:00", "2025-10-26 02:00"},
+	} {
+		got, err := parse(tc.local)
+		if err != nil {
+			t.Fatalf("parse %s: %v", tc.local, err)
+		}
+		if s := got.UTC().Format(timeLayout); s != tc.utc {
+			t.Errorf("%s: expected %s UTC, got %s", tc.local, tc.utc, s)
+		}
+	}
+}
+
+// TestReadPowerCSVNegativeValues tests negative values exported with a leading apostrophe
+func TestReadPowerCSVNegativeValues(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "power-15m.csv")
+	content := "time,Import T1 kWh,Import T2 kWh,Export T1 kWh,Export T2 kWh,L1 max W,L2 max W,L3 max W\n" +
+		"2026-01-01 13:45,9177.136,7752.638,2305.458,5216.665,213,'-31,-52\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatalf("write CSV: %v", err)
+	}
+	records, err := (&CSVLoader{}).readPowerCSV(path)
+	if err != nil {
+		t.Fatalf("readPowerCSV failed: %v", err)
+	}
+	if r := records[0]; r.L1MaxW != 213 || r.L2MaxW != -31 || r.L3MaxW != -52 {
+		t.Errorf("expected 213, -31, -52, got %v, %v, %v", r.L1MaxW, r.L2MaxW, r.L3MaxW)
+	}
+}
+
+// TestToReadingTotals tests that totals are the sum of both tariffs
+func TestToReadingTotals(t *testing.T) {
+	mr := MergedReading{ImportT1Kwh: 100.5, ImportT2Kwh: 200.25, ExportT1Kwh: 10.5, ExportT2Kwh: 20.25}
+	r := mr.ToReading()
+	if r.TotalPowerImportKwh != 300.75 || r.TotalPowerExportKwh != 30.75 {
+		t.Errorf("expected totals 300.75 and 30.75, got %v and %v", r.TotalPowerImportKwh, r.TotalPowerExportKwh)
+	}
+}

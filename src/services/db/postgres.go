@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -73,6 +74,43 @@ func (p *PostgresAdapter) InsertReading(ctx context.Context, r models.Reading) e
 		return fmt.Errorf("commit tx: %w", err)
 	}
 	return nil
+}
+
+// CoveredSlots reports which slots already contain at least one reading.
+// A slot runs from its start time up to, but not including, start+width.
+// The result is keyed by the Unix time of the slot start.
+func (p *PostgresAdapter) CoveredSlots(ctx context.Context, starts []time.Time, width time.Duration) (map[int64]bool, error) {
+	covered := make(map[int64]bool)
+	if len(starts) == 0 {
+		return covered, nil
+	}
+
+	sorted := append([]time.Time(nil), starts...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Before(sorted[j]) })
+
+	rows, err := p.DB.QueryContext(ctx,
+		"SELECT created_at FROM p1.meter_readings WHERE created_at >= $1 AND created_at < $2",
+		sorted[0], sorted[len(sorted)-1].Add(width))
+	if err != nil {
+		return nil, fmt.Errorf("query existing readings: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var createdAt time.Time
+		if err := rows.Scan(&createdAt); err != nil {
+			return nil, fmt.Errorf("scan existing reading: %w", err)
+		}
+		// Find the last slot starting at or before this reading
+		i := sort.Search(len(sorted), func(i int) bool { return sorted[i].After(createdAt) }) - 1
+		if i >= 0 && createdAt.Before(sorted[i].Add(width)) {
+			covered[sorted[i].Unix()] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read existing readings: %w", err)
+	}
+	return covered, nil
 }
 
 // InsertReadingsBatch inserts multiple readings in a single transaction

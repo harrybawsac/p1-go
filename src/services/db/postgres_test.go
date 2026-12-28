@@ -236,3 +236,35 @@ func TestInsertReadingsBatchSetsCreatedAt(t *testing.T) {
 		t.Errorf("unfulfilled expectations: %v", err)
 	}
 }
+
+// TestCoveredSlots tests that readings mark the slot they fall in, with an exclusive end
+func TestCoveredSlots(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create mock db: %v", err)
+	}
+	defer db.Close()
+
+	base := time.Date(2025, 6, 2, 20, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
+	// Unsorted, with no CSV row for 20:30
+	starts := []time.Time{at(45), at(0), at(15), at(60)}
+
+	mock.ExpectQuery("SELECT created_at FROM p1.meter_readings").
+		WithArgs(at(0), at(75)).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).
+			AddRow(at(15)). // exactly on a slot start
+			AddRow(at(35)). // in the gap, belongs to no slot
+			AddRow(at(59))) // inside the 20:45 slot
+
+	covered, err := (&PostgresAdapter{DB: db}).CoveredSlots(context.Background(), starts, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("CoveredSlots failed: %v", err)
+	}
+	if len(covered) != 2 || !covered[at(15).Unix()] || !covered[at(45).Unix()] {
+		t.Errorf("expected only 20:15 and 20:45 covered, got %v", covered)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("unfulfilled expectations: %v", err)
+	}
+}
